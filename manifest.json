@@ -1,0 +1,26 @@
+{
+  "name": "五合一電子書櫃｜跨平台閱讀書房",
+  "short_name": "電子書櫃",
+  "description": "整合博客來、Kobo、Pubu、Readmoo 讀墨、Hami 書城的個人跨平台電子書櫃 PWA",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f7f3eb",
+  "theme_color": "#6f4e37",
+  "lang": "zh-Hant",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='42' fill='%23f7f3eb'/%3E%3Crect x='24' y='138' width='144' height='14' rx='6' fill='%236f4e37'/%3E%3Crect x='34' y='48' width='22' height='86' rx='4' fill='%23007a4d'/%3E%3Crect x='60' y='40' width='22' height='94' rx='4' fill='%23bf0000'/%3E%3Crect x='86' y='52' width='22' height='82' rx='4' fill='%23f57c00'/%3E%3Crect x='112' y='44' width='22' height='90' rx='4' fill='%2300a0e9'/%3E%3Crect x='138' y='50' width='20' height='84' rx='4' fill='%23004b97'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%23f7f3eb'/%3E%3Crect x='64' y='368' width='384' height='36' rx='14' fill='%236f4e37'/%3E%3Crect x='92' y='128' width='58' height='228' rx='10' fill='%23007a4d'/%3E%3Crect x='160' y='106' width='58' height='250' rx='10' fill='%23bf0000'/%3E%3Crect x='228' y='138' width='58' height='218' rx='10' fill='%23f57c00'/%3E%3Crect x='296' y='116' width='58' height='240' rx='10' fill='%2300a0e9'/%3E%3Crect x='364' y='132' width='56' height='224' rx='10' fill='%23004b97'/%3E%3C/svg%3E",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

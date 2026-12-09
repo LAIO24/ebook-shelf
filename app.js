@@ -2089,6 +2089,16 @@ function buildBookmarkletCode() {
   // 使用獨立函式序列化為 IIFE，確保語法完全正確且易於維護
   const runner = function () {
     try {
+      var scrollTop = window.pageYOffset || document.documentElement.scrollTop || (document.body ? document.body.scrollTop : 0) || 0;
+      var viewH = window.innerHeight || document.documentElement.clientHeight || 0;
+      var docH = Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0);
+      var notAtBottom = docH > viewH + 100 && (scrollTop + viewH) < (docH - 120);
+      if (notAtBottom) {
+        if (!confirm('偵測到網頁捲軸尚未滑到底部。\n若數量少於總數，請先將網頁捲動至最底部讓所有書籍載入後再點一次。\n\n按「確定」繼續抓取，按「取消」先回去捲動頁面。')) {
+          return;
+        }
+      }
+
       var h = location.hostname.toLowerCase();
       var platform = '';
       if (h.indexOf('books.com.tw') !== -1) platform = '博客來';
@@ -2104,10 +2114,16 @@ function buildBookmarkletCode() {
       var isValidTitle = function (s) {
         var title = clean(s);
         if (!title || title.length < 2 || title.length > 140) return false;
-        if (/^(全部|下載|閱讀|試閱|購物車|搜尋|登入|登出|我的書櫃|下一頁|上一頁|確定|取消|電子書|立即閱讀|開始閱讀|線上閱讀|加入書單|收藏|更多|詳情|查看詳情|載入中|loading|博客來|books\.com\.tw|封面|書封|商品圖|商品圖片|無封面|無圖片|圖片|logo|icon|banner|廣告)$/i.test(title)) return false;
+        if (/^(全部|下載|閱讀|試閱|購物車|搜尋|登入|登出|我的書櫃|下一頁|上一頁|確定|取消|電子書|立即閱讀|開始閱讀|線上閱讀|加入書單|收藏|更多|詳情|查看詳情|載入中|loading)$/i.test(title)) return false;
         if (/^[(（\[]?\s*(此?商品)?已?(下架|絕版|停售|停止販售|停止銷售|無法購買|暫無商品)\s*[)）\]]?$/i.test(title)) return false;
-        if (/^(NT\$|NTD|\$|￥|¥)?\s*\d+([.,]\d+)?\s*(元|折|%|頁|本)?$/i.test(title)) return false;
+        if (/^((NT\$|NTD|\$|￥|¥)\s*\d+([.,]\d+)?|\d+([.,]\d+)?\s*(元|折|%|頁|本))$/i.test(title)) return false;
         return true;
+      };
+
+      var isMeaninglessAlt = function (s) {
+        var val = clean(s);
+        if (!val) return true;
+        return /^(封面|書封|圖片|商品圖|商品圖片|無封面|無圖片|無封面圖片|預設封面|預設圖片|封面圖|封面圖片|book\s*cover|no\s*image|placeholder|logo|icon|banner|廣告|博客來|books\.com\.tw)$/i.test(val);
       };
 
       var items = [];
@@ -2154,20 +2170,45 @@ function buildBookmarkletCode() {
         return out;
       };
 
-      var collectCards = function (cardSel) {
-        return dedupeCards(Array.prototype.slice.call(document.querySelectorAll(cardSel)));
+      var isSubPartClass = function (cls) {
+        return /(^|[\s_-])(list|wrap|wrapper|container|shelf|grid|header|footer|nav|menu|cover|img|image|thumb|thumbnail|title|name|author|price|btn|button|status|badge|tag|icon|info|desc|meta|detail|txt|text|action|actions|ctrl|control|tool|tools|link|links|opt|option|pager|pagination)($|[\s_-])/i.test(cls);
       };
 
-      var pickValidFromNodes = function (nodes, authorEl, readAttrOnly) {
+      var collectBooksComCards = function () {
+        var raw = [];
+        var coreNodes = document.querySelectorAll('.book_item, .book-item, .book_card, .book-card, .ebook_item, .ebook-item, .table-td, li.item, .item');
+        for (var i = 0; i < coreNodes.length; i++) {
+          raw.push(coreNodes[i]);
+        }
+        var bookNodes = document.querySelectorAll('[class*="book"]');
+        for (var j = 0; j < bookNodes.length; j++) {
+          var bn = bookNodes[j];
+          if (/^(IMG|A|SPAN|P|H[1-6]|SCRIPT|STYLE|SVG|PATH|BUTTON|INPUT)$/.test(bn.tagName)) continue;
+          if (isSubPartClass(String(bn.className || ''))) continue;
+          raw.push(bn);
+        }
+        var prodLinks = document.querySelectorAll('a[href*="books.com.tw/products/"], a[href*="/products/"]');
+        for (var k = 0; k < prodLinks.length; k++) {
+          var pl = prodLinks[k];
+          var card = (pl.closest && pl.closest('.book_item, .book-item, .book_card, .book-card, .ebook_item, .ebook-item, .table-td, li.item, .item, li, tr, article')) || pl.parentElement;
+          if (card && card !== document.body && card !== document.documentElement) {
+            raw.push(card);
+          }
+        }
+        var uniq = [];
+        for (var u = 0; u < raw.length; u++) {
+          if (uniq.indexOf(raw[u]) === -1) uniq.push(raw[u]);
+        }
+        return dedupeCards(uniq);
+      };
+
+      var pickTextFromNodes = function (nodes, authorEl, allowTitleAttr) {
         for (var i = 0; i < nodes.length; i++) {
           var node = nodes[i];
           if (authorEl && (node === authorEl || authorEl.contains(node))) continue;
-          if (readAttrOnly) {
-            var altVal = clean(node.getAttribute('alt'));
-            if (isValidTitle(altVal)) return altVal;
-          } else {
-            var textVal = clean(node.textContent);
-            if (isValidTitle(textVal)) return textVal;
+          var textVal = clean(node.textContent);
+          if (isValidTitle(textVal)) return textVal;
+          if (allowTitleAttr) {
             var titleAttr = clean(node.getAttribute('title'));
             if (isValidTitle(titleAttr)) return titleAttr;
           }
@@ -2175,114 +2216,116 @@ function buildBookmarkletCode() {
         return '';
       };
 
-      var extractBooksComTitle = function (card, authorEl) {
-        var found = pickValidFromNodes(
-          card.querySelectorAll('h4 a, h3 a, .title a, .book_title a, .book-title a, .book_name a, .book-name a, [class*="title"] a, [class*="name"] a, a[title]'),
-          authorEl,
-          false
-        );
-        if (found) return found;
-
-        found = pickValidFromNodes(
-          card.querySelectorAll('h4, h3, h5, .title, .book_title, .book-title, .book_name, .book-name, [class*="title"], [class*="name"]'),
-          authorEl,
-          false
-        );
-        if (found) return found;
-
-        found = pickValidFromNodes(
-          card.querySelectorAll('img[alt], [alt]'),
+      var extractBooksPrimaryTitle = function (card, authorEl) {
+        var found = pickTextFromNodes(
+          card.querySelectorAll('h4 a, h3 a, .title a, .book_title a, .book-title a, [class*="title"] a'),
           authorEl,
           true
         );
         if (found) return found;
 
-        var leafBlocks = card.querySelectorAll('p, span, div, li');
-        for (var i = 0; i < leafBlocks.length; i++) {
-          var b = leafBlocks[i];
-          if (authorEl && (b === authorEl || authorEl.contains(b))) continue;
-          if (b.closest && b.closest('button, nav, header, footer')) continue;
-          if (b.querySelector('p, div, li, table, ul, ol, button, input, select, a')) continue;
-          var txt = clean(b.textContent);
-          if (/^(作者|出版社|出版日期|購買日期|到期日|狀態|分類)[：:]/i.test(txt)) continue;
-          if (isValidTitle(txt)) return txt;
-        }
+        found = pickTextFromNodes(
+          card.querySelectorAll('a[href*="books.com.tw/products/"], a[href*="/products/"]'),
+          authorEl,
+          false
+        );
+        if (found) return found;
 
-        var selfAttr = clean(card.getAttribute('alt') || card.getAttribute('title') || card.getAttribute('data-title'));
-        if (isValidTitle(selfAttr)) return selfAttr;
+        found = pickTextFromNodes(
+          card.querySelectorAll('h4, h3, .title, .book_title, .book-title, [class*="title"]'),
+          authorEl,
+          true
+        );
+        if (found) return found;
+
         return '';
       };
 
-      var scanCards = function (cards, titleSel, authorSel, useBooksFallback) {
+      var extractBooksFallbackTitle = function (card, authorEl) {
+        var imgs = card.querySelectorAll('img[alt]');
+        for (var i = 0; i < imgs.length; i++) {
+          var altVal = clean(imgs[i].getAttribute('alt'));
+          if (!isMeaninglessAlt(altVal) && isValidTitle(altVal)) return altVal;
+        }
+
+        var authorTxt = authorEl ? clean(authorEl.textContent).replace(/^作者[：:]\s*/, '') : '';
+        var rawLines = String(card.innerText || card.textContent || '').split(/\r?\n/);
+        var bestLine = '';
+        for (var j = 0; j < rawLines.length; j++) {
+          var line = clean(rawLines[j]);
+          if (!line) continue;
+          if (authorTxt && line === authorTxt) continue;
+          if (/^(作者|出版社|出版日期|購買日期|到期日|狀態|分類|定價|優惠價|價格)[：:]/i.test(line)) continue;
+          if (isMeaninglessAlt(line) || !isValidTitle(line)) continue;
+          if (line.length > bestLine.length) bestLine = line;
+        }
+        return bestLine;
+      };
+
+      var tryCardSelectors = function (cardSel, titleSel, authorSel) {
+        var cards = document.querySelectorAll(cardSel);
         for (var i = 0; i < cards.length; i++) {
           var card = cards[i];
           detectedCount++;
+          var tEl = card.querySelector(titleSel);
           var aEl = authorSel ? card.querySelector(authorSel) : null;
-          var titleText = '';
-          if (useBooksFallback) {
-            titleText = extractBooksComTitle(card, aEl);
-          } else {
-            var tEl = card.querySelector(titleSel);
-            if (tEl) titleText = tEl.textContent || tEl.getAttribute('title');
-          }
-          pushItem(titleText, aEl ? aEl.textContent : '');
+          pushItem(tEl ? (tEl.textContent || tEl.getAttribute('title')) : '', aEl ? aEl.textContent : '');
         }
-      };
-
-      var tryCardSelectors = function (cardSel, titleSel, authorSel, useBooksFallback) {
-        scanCards(collectCards(cardSel), titleSel, authorSel, useBooksFallback);
       };
 
       if (platform === '博客來') {
-        tryCardSelectors(
-          '.book_item, .book-item, .book_card, .book-card, .ebook_item, .ebook-item, .shelf_item, .shelf-item, .table-td, li.item, .item, [class*="book_item"], [class*="book-item"], [class*="bookItem"], [class*="BookItem"], [class*="book_card"], [class*="book-card"], [class*="bookCard"], [class*="BookCard"]',
-          '',
-          '.author, [class*="author"]',
-          true
-        );
-        if (items.length === 0) {
-          var broad = document.querySelectorAll('[class*="book"]');
-          var filteredBroad = [];
-          for (var b = 0; b < broad.length; b++) {
-            var elNode = broad[b];
-            var tag = elNode.tagName;
-            if (/^(IMG|A|SPAN|P|H[1-6])$/.test(tag)) continue;
-            var cls = String(elNode.className || '');
-            if (/\b(list|wrap|container|shelf|grid|header|footer|nav|menu|cover|img|thumb|title|name|author|price|btn|button|status|badge|tag|info|desc|meta)\b/i.test(cls)) continue;
-            filteredBroad.push(elNode);
+        var booksCards = collectBooksComCards();
+        for (var bc = 0; bc < booksCards.length; bc++) {
+          var bCard = booksCards[bc];
+          detectedCount++;
+          var bAuthorEl = bCard.querySelector('.author, [class*="author"]');
+          var titleText = extractBooksPrimaryTitle(bCard, bAuthorEl);
+          if (!titleText) {
+            titleText = extractBooksFallbackTitle(bCard, bAuthorEl);
           }
-          filteredBroad = dedupeCards(filteredBroad);
-          if (filteredBroad.length > 0) {
-            detectedCount = 0;
-            filteredCount = 0;
-            scanCards(filteredBroad, '', '.author, [class*="author"]', true);
+          pushItem(titleText, bAuthorEl ? bAuthorEl.textContent : '');
+        }
+
+        var origCards = document.querySelectorAll('.book_item, .item, .table-td, li.item, [class*="book"]');
+        for (var oc = 0; oc < origCards.length; oc++) {
+          var oCard = origCards[oc];
+          var oAuthorEl = oCard.querySelector('.author, [class*="author"]');
+          var oTitle = extractBooksPrimaryTitle(oCard, oAuthorEl);
+          if (oTitle && !seen[oTitle.toLowerCase()]) {
+            detectedCount++;
+            pushItem(oTitle, oAuthorEl ? oAuthorEl.textContent : '');
+          }
+        }
+
+        var allProdLinks = document.querySelectorAll('a[href*="books.com.tw/products/"], a[href*="/products/"]');
+        for (var ap = 0; ap < allProdLinks.length; ap++) {
+          var pLink = allProdLinks[ap];
+          var pTitle = clean(pLink.textContent);
+          if (isValidTitle(pTitle) && !seen[pTitle.toLowerCase()]) {
+            detectedCount++;
+            var pCard = (pLink.closest && pLink.closest('.book_item, .book-item, .item, li, tr, article')) || pLink.parentElement;
+            var pAuthorEl = pCard ? pCard.querySelector('.author, [class*="author"]') : null;
+            pushItem(pTitle, pAuthorEl ? pAuthorEl.textContent : '');
           }
         }
       } else if (platform === 'Kobo') {
-        tryCardSelectors('.library-book, .book-item, [data-testid*="book"], .item-wrapper', '.title, h2, h3, [data-testid*="title"]', '.author, .contributor-name, [data-testid*="author"]', false);
+        tryCardSelectors('.library-book, .book-item, [data-testid*="book"], .item-wrapper', '.title, h2, h3, [data-testid*="title"]', '.author, .contributor-name, [data-testid*="author"]');
       } else if (platform === 'Pubu') {
-        tryCardSelectors('.book-box, .book-item, .product-item, .library-item', '.book-title, .title, h3, h4, a[title]', '.author, .book-author', false);
+        tryCardSelectors('.book-box, .book-item, .product-item, .library-item', '.book-title, .title, h3, h4, a[title]', '.author, .book-author');
       } else if (platform === 'Readmoo') {
-        tryCardSelectors('.library-item, .book-item, .moo-book, [class*="BookItem"], .item', '.title, .book-title, [class*="title"], h3, h4', '.author, [class*="author"]', false);
+        tryCardSelectors('.library-item, .book-item, .moo-book, [class*="BookItem"], .item', '.title, .book-title, [class*="title"], h3, h4', '.author, [class*="author"]');
       } else if (platform === 'Hami書城') {
-        tryCardSelectors('.book_list li, .book-item, .mybook_list li, .item', '.book_name, .title, h3, h4, a[title]', '.author, .book_author', false);
+        tryCardSelectors('.book_list li, .book-item, .mybook_list li, .item', '.book_name, .title, h3, h4, a[title]', '.author, .book_author');
       }
 
       if (items.length === 0) {
-        var nodeSel = platform === '博客來'
-          ? '[class*="book"] [class*="title"], [class*="Book"] [class*="Title"], h3 a, h4 a, .book-title, .book_title, [class*="book"] h3, [class*="book"] h4, [class*="book"] img[alt], .table-td img[alt], .item img[alt]'
-          : '[class*="book"] [class*="title"], [class*="Book"] [class*="Title"], h3 a, h4 a, .book-title, .book_title';
-        var nodes = document.querySelectorAll(nodeSel);
+        var nodes = document.querySelectorAll('[class*="book"] [class*="title"], [class*="Book"] [class*="Title"], h3 a, h4 a, .book-title, .book_title');
         if (nodes.length > 0) {
           detectedCount = 0;
           filteredCount = 0;
           for (var j = 0; j < nodes.length; j++) {
             detectedCount++;
-            var nd = nodes[j];
-            var rawTitle = nd.tagName === 'IMG'
-              ? nd.getAttribute('alt')
-              : (clean(nd.textContent) || nd.getAttribute('title') || nd.getAttribute('alt'));
-            pushItem(rawTitle, '');
+            pushItem(nodes[j].textContent || nodes[j].getAttribute('title'), '');
           }
         }
       }
@@ -2323,17 +2366,9 @@ function buildBookmarkletCode() {
         ta.select();
       };
 
-      var successAlert = '已抓到 ' + items.length + ' 本書（' + (platform || '自動偵測') + '），' + statsText + '。\n已複製到剪貼簿，請切回書櫃 App 貼上！';
-
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(output).then(function () {
-          alert(successAlert);
-        }).catch(function () {
-          showFallbackBox(output);
-        });
-      } else {
+      var tryLegacyCopy = function (txt) {
         var ta = document.createElement('textarea');
-        ta.value = output;
+        ta.value = txt;
         ta.style.position = 'fixed';
         ta.style.opacity = '0';
         document.body.appendChild(ta);
@@ -2341,11 +2376,25 @@ function buildBookmarkletCode() {
         var copied = false;
         try { copied = document.execCommand('copy'); } catch (e) {}
         document.body.removeChild(ta);
-        if (copied) {
+        return copied;
+      };
+
+      var successAlert = '已抓到 ' + items.length + ' 本書（' + (platform || '自動偵測') + '），' + statsText + '。\n已複製到剪貼簿，請切回書櫃 App 貼上！';
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(output).then(function () {
           alert(successAlert);
-        } else {
-          showFallbackBox(output);
-        }
+        }).catch(function () {
+          if (tryLegacyCopy(output)) {
+            alert(successAlert);
+          } else {
+            showFallbackBox(output);
+          }
+        });
+      } else if (tryLegacyCopy(output)) {
+        alert(successAlert);
+      } else {
+        showFallbackBox(output);
       }
     } catch (err) {
       alert('書籤抓取發生錯誤：' + (err && err.message ? err.message : err));

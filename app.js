@@ -17,7 +17,7 @@ const STORAGE_KEYS = {
 };
 
 const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-const PRESET_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+const PRESET_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
 const DEPRECATED_GEMINI_MODELS = new Set(['gemini-2.5-flash', 'gemini-2.5-pro']);
 
 const PLATFORMS = ['博客來', 'Kobo', 'Pubu', 'Readmoo', 'Hami書城'];

@@ -178,6 +178,7 @@
           </div>
           <div class="ai-banner-actions">
             <button type="button" class="btn btn-primary" id="btn-run-ai-classify">✨ AI 自動分類與補齊簡介</button>
+            <button type="button" class="btn btn-danger-outline hidden" id="btn-stop-ai-classify">⏸ 暫停／停止</button>
           </div>
           <div class="progress-box hidden" id="ai-classify-progress">
             <div class="progress-meta">
@@ -187,6 +188,7 @@
             <div class="progress-track">
               <div class="progress-fill" id="ai-progress-fill" style="width: 0%"></div>
             </div>
+            <p class="status-line is-error hidden" id="ai-progress-error"></p>
           </div>
         </div>
 

@@ -52,7 +52,10 @@ const READ_STATUS_CYCLE = ['未讀', '閱讀中', '已讀完'];
 
 const MAX_SCREENSHOTS = 10;
 const SCREENSHOT_BATCH_SIZE = 4;
-const AI_CLASSIFY_BATCH_SIZE = 15;
+const AI_CLASSIFY_BATCH_SIZE = 10;
+const AI_CLASSIFY_COOLDOWN_SEC = 4;
+const AI_CLASSIFY_RETRY_429_SEC = 15;
+const AI_CLASSIFY_MAX_429_RETRIES = 2;
 
 // ==================== 應用狀態 ====================
 
@@ -92,6 +95,9 @@ const state = {
 
   // AI 批次分類暫存
   aiProposals: [],     // [{ selected, bookId, title, originalAuthor, author, mainCategory, subCategory, tags, summary }]
+  aiClassifyRunning: false,
+  aiClassifyStopRequested: false,
+  aiClassifySleepCancel: null,
 
   // 編輯視窗暫存評分
   modalRating: 0,
@@ -129,7 +135,7 @@ function cacheDomElements() {
     'platform-filter-bar', 'status-filter-bar', 'book-list', 'library-empty',
     'library-empty-title', 'library-empty-desc', 'btn-empty-go-import',
     'ai-classify-banner', 'active-model-badge', 'ai-unclassified-desc', 'ai-pending-count',
-    'btn-run-ai-classify', 'ai-classify-progress', 'ai-progress-text', 'ai-progress-pct', 'ai-progress-fill',
+    'btn-run-ai-classify', 'btn-stop-ai-classify', 'ai-classify-progress', 'ai-progress-text', 'ai-progress-pct', 'ai-progress-fill', 'ai-progress-error',
     'btn-expand-all-cats', 'btn-collapse-all-cats', 'category-accordion', 'categories-empty',
     'import-panel-screenshot', 'import-panel-text', 'import-panel-bookmarklet',
     'screenshot-platform-select', 'screenshot-dropzone', 'screenshot-input', 'screenshot-thumbs',
@@ -378,6 +384,7 @@ function bindEvents() {
 
   // 分頁二：分類書架操作
   el['btn-run-ai-classify'].addEventListener('click', handleRunAiBatchClassify);
+  el['btn-stop-ai-classify'].addEventListener('click', handleStopAiBatchClassify);
   el['btn-expand-all-cats'].addEventListener('click', () => toggleAllCategories(true));
   el['btn-collapse-all-cats'].addEventListener('click', () => toggleAllCategories(false));
 
@@ -741,9 +748,19 @@ async function gasPost(payload) {
   });
 
   if (!resp.ok) {
-    throw new Error(`HTTP ${resp.status}`);
+    const err = new Error(`GAS 寫入失敗：HTTP ${resp.status}`);
+    err.status = resp.status;
+    err.code = 'GAS_HTTP_ERROR';
+    throw err;
   }
-  const data = await resp.json();
+  let data;
+  try {
+    data = await resp.json();
+  } catch (_) {
+    const err = new Error('GAS 回傳非有效 JSON（請檢查 GAS 部署權限）');
+    err.code = 'GAS_JSON_ERROR';
+    throw err;
+  }
   if (!data || data.ok === false) {
     throw new Error((data && data.error) || 'GAS 寫入失敗');
   }
@@ -1220,7 +1237,68 @@ function toggleAllCategories(expand) {
   renderCategories();
 }
 
+function sleepWithCountdown(totalSeconds, onTick) {
+  return new Promise((resolve) => {
+    let remaining = Math.max(0, Math.ceil(totalSeconds));
+    if (remaining === 0) {
+      resolve();
+      return;
+    }
+    if (onTick) onTick(remaining);
+
+    let timerId = null;
+    const finish = () => {
+      if (timerId !== null) {
+        clearInterval(timerId);
+        timerId = null;
+      }
+      if (state.aiClassifySleepCancel === finish) {
+        state.aiClassifySleepCancel = null;
+      }
+      resolve();
+    };
+
+    state.aiClassifySleepCancel = finish;
+    timerId = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0 || state.aiClassifyStopRequested) {
+        finish();
+        return;
+      }
+      if (onTick) onTick(remaining);
+    }, 1000);
+  });
+}
+
+function handleStopAiBatchClassify() {
+  if (!state.aiClassifyRunning) return;
+  state.aiClassifyStopRequested = true;
+  setButtonBusy(el['btn-stop-ai-classify'], true, '正在停止…');
+  if (typeof state.aiClassifySleepCancel === 'function') {
+    state.aiClassifySleepCancel();
+  }
+}
+
+function applyBatchCategoryUpdatesToLocal(updates, nowStr) {
+  updates.forEach((u) => {
+    const target = state.books.find((b) => b.bookId === u.bookId);
+    if (!target) return;
+    if (!target.author && u.author) target.author = u.author;
+    target.mainCategory = u.mainCategory;
+    target.subCategory = u.subCategory;
+    target.tags = u.tags;
+    target.summary = u.summary;
+    target.updatedAt = nowStr;
+  });
+
+  state.syncedAt = nowStr;
+  persistCache();
+  renderAll();
+}
+
 async function handleRunAiBatchClassify() {
+  if (state.aiClassifyRunning) return;
+
   const targets = state.books.filter((b) => !b.mainCategory || !b.summary);
   if (targets.length === 0) {
     showToast('太棒了！目前所有書籍都已完成分類與簡介補齊', 'success');
@@ -1229,57 +1307,139 @@ async function handleRunAiBatchClassify() {
 
   if (!ensureGeminiKeyReady()) return;
 
+  if (!state.demoMode && !state.config.gasUrl) {
+    showToast('請先到「設定」頁面填入 GAS Web App 網址，才能即時存檔至 Google 試算表', 'error');
+    switchTab('settings');
+    return;
+  }
+
   const progressBox = el['ai-classify-progress'];
   const progressText = el['ai-progress-text'];
   const progressPct = el['ai-progress-pct'];
   const progressFill = el['ai-progress-fill'];
+  const progressError = el['ai-progress-error'];
+  const stopBtn = el['btn-stop-ai-classify'];
+
+  state.aiClassifyRunning = true;
+  state.aiClassifyStopRequested = false;
 
   progressBox.classList.remove('hidden');
-  setButtonBusy(el['btn-run-ai-classify'], true, 'AI 分析中…');
+  setStatusLine(progressError, '', 'info');
+  progressPct.textContent = '0%';
+  progressFill.style.width = '0%';
 
-  const proposals = [];
-  const totalBatches = Math.ceil(targets.length / AI_CLASSIFY_BATCH_SIZE);
+  setButtonBusy(el['btn-run-ai-classify'], true, 'AI 分類接力中…');
+  stopBtn.classList.remove('hidden');
+  setButtonBusy(stopBtn, false, '⏸ 暫停／停止');
+
+  const totalBooks = targets.length;
+  const totalBatches = Math.ceil(totalBooks / AI_CLASSIFY_BATCH_SIZE);
+  let completedBooks = 0;
+  let currentBatchIdx = 0;
 
   try {
-    for (let i = 0; i < targets.length; i += AI_CLASSIFY_BATCH_SIZE) {
+    for (let i = 0; i < totalBooks; i += AI_CLASSIFY_BATCH_SIZE) {
+      if (state.aiClassifyStopRequested) break;
+
       const batchIdx = Math.floor(i / AI_CLASSIFY_BATCH_SIZE) + 1;
+      currentBatchIdx = batchIdx;
       const chunk = targets.slice(i, i + AI_CLASSIFY_BATCH_SIZE);
-      const pct = Math.round(((batchIdx - 1) / totalBatches) * 100);
 
-      progressText.textContent = `正在呼叫 Gemini 分析第 ${batchIdx} / ${totalBatches} 批（共 ${targets.length} 本）…`;
-      progressPct.textContent = `${pct}%`;
-      progressFill.style.width = `${pct}%`;
+      progressText.textContent = `正在分類第 ${batchIdx} / ${totalBatches} 批（已完成 ${completedBooks} / ${totalBooks} 本），呼叫 Gemini 分析中…`;
 
-      const aiItems = await classifyBookBatchWithGemini(chunk);
+      let aiItems = null;
+      for (let attempt = 0; attempt <= AI_CLASSIFY_MAX_429_RETRIES; attempt++) {
+        if (state.aiClassifyStopRequested) break;
+        try {
+          aiItems = await classifyBookBatchWithGemini(chunk);
+          if (!Array.isArray(aiItems) || aiItems.length === 0) {
+            const emptyErr = new Error('JSON 解析失敗（AI 回傳空陣列）');
+            emptyErr.code = 'JSON_PARSE_ERROR';
+            throw emptyErr;
+          }
+          break;
+        } catch (err) {
+          if (err && err.status === 429 && attempt < AI_CLASSIFY_MAX_429_RETRIES) {
+            setStatusLine(
+              progressError,
+              `第 ${batchIdx} / ${totalBatches} 批遭遇 429 請求過快（${err.message}），等待 ${AI_CLASSIFY_RETRY_429_SEC} 秒後自動重試（第 ${attempt + 1} / ${AI_CLASSIFY_MAX_429_RETRIES} 次）…`,
+              'error'
+            );
+            await sleepWithCountdown(AI_CLASSIFY_RETRY_429_SEC, (sec) => {
+              progressText.textContent = `第 ${batchIdx} / ${totalBatches} 批（已完成 ${completedBooks} / ${totalBooks} 本），429 限流等待 ${sec} 秒後重試（${attempt + 1}/${AI_CLASSIFY_MAX_429_RETRIES}）...`;
+            });
+            if (state.aiClassifyStopRequested) break;
+            progressText.textContent = `正在分類第 ${batchIdx} / ${totalBatches} 批（已完成 ${completedBooks} / ${totalBooks} 本），重新呼叫 Gemini 中…`;
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (state.aiClassifyStopRequested && !aiItems) break;
+
       const mapById = new Map(aiItems.map((item) => [cleanStr(item.bookId), item]));
-
-      chunk.forEach((book) => {
-        const ai = mapById.get(book.bookId) || {};
-        proposals.push({
-          selected: true,
+      const updates = chunk.map((book, idx) => {
+        const byId = mapById.get(book.bookId);
+        const ai = byId || (aiItems.length === chunk.length ? aiItems[idx] : null) || {};
+        const resolvedAuthor = cleanStr(ai.author);
+        return {
           bookId: book.bookId,
-          title: book.title,
-          originalAuthor: book.author,
-          author: book.author || cleanStr(ai.author),
+          author: book.author || resolvedAuthor,
+          overwriteAuthor: Boolean(!cleanStr(book.author) && resolvedAuthor),
           mainCategory: cleanStr(ai.mainCategory) || book.mainCategory || '其他綜合',
           subCategory: cleanStr(ai.subCategory) || book.subCategory || '綜合書目',
           tags: normalizeTags(ai.tags || book.tags),
           summary: cleanStr(ai.summary) || book.summary
-        });
+        };
       });
+
+      progressText.textContent = `正在分類第 ${batchIdx} / ${totalBatches} 批（已完成 ${completedBooks} / ${totalBooks} 本），即時寫入試算表中…`;
+
+      const res = await gasPost({ action: 'batchUpdateCategories', updates });
+      const nowStr = res.syncedAt || formatNow();
+      applyBatchCategoryUpdatesToLocal(updates, nowStr);
+
+      completedBooks += chunk.length;
+      const pct = Math.round((completedBooks / totalBooks) * 100);
+      progressPct.textContent = `${pct}%`;
+      progressFill.style.width = `${pct}%`;
+      setStatusLine(progressError, '', 'info');
+
+      if (state.aiClassifyStopRequested) break;
+
+      if (batchIdx < totalBatches) {
+        await sleepWithCountdown(AI_CLASSIFY_COOLDOWN_SEC, (sec) => {
+          progressText.textContent = `正在分類第 ${batchIdx + 1} / ${totalBatches} 批（已完成 ${completedBooks} / ${totalBooks} 本），冷卻 ${sec} 秒中...`;
+        });
+      }
     }
 
-    progressText.textContent = `分析完成，共產出 ${proposals.length} 筆分類建議`;
-    progressPct.textContent = '100%';
-    progressFill.style.width = '100%';
-
-    state.aiProposals = proposals;
-    openAiPreviewModal();
+    if (state.aiClassifyStopRequested) {
+      progressText.textContent = `已暫停／停止（已完成 ${completedBooks} / ${totalBooks} 本並即時存檔，下次可從未分類書籍繼續）`;
+      showToast(`已停止自動分類，已安全儲存 ${completedBooks} 本進度`, 'info');
+    } else {
+      progressPct.textContent = '100%';
+      progressFill.style.width = '100%';
+      progressText.textContent = `全部分類完成！共完成 ${completedBooks} / ${totalBooks} 本並已寫入試算表。`;
+      showToast(`已完成全部 ${completedBooks} 本書籍的 AI 分類與存檔！`, 'success');
+    }
   } catch (err) {
-    showToast(`AI 批次分類失敗：${err.message}`, 'error');
+    const errMsg = (err && err.message) ? err.message : '未知錯誤';
+    progressText.textContent = `第 ${currentBatchIdx} / ${totalBatches} 批發生錯誤（已完成並存檔 ${completedBooks} / ${totalBooks} 本）`;
+    setStatusLine(
+      progressError,
+      `第 ${currentBatchIdx} / ${totalBatches} 批失敗：${errMsg}（先前已完成並存檔 ${completedBooks} / ${totalBooks} 本，可稍後點擊按鈕繼續剩餘書籍）`,
+      'error'
+    );
+    showToast(`AI 分類中斷：${errMsg}`, 'error');
   } finally {
+    state.aiClassifyRunning = false;
+    state.aiClassifyStopRequested = false;
+    state.aiClassifySleepCancel = null;
     setButtonBusy(el['btn-run-ai-classify'], false, '✨ AI 自動分類與補齊簡介');
-    setTimeout(() => progressBox.classList.add('hidden'), 1200);
+    stopBtn.classList.add('hidden');
+    setButtonBusy(stopBtn, false, '⏸ 暫停／停止');
   }
 }
 
@@ -1879,10 +2039,23 @@ async function callGeminiApi(parts, { temperature = 0.2 } = {}) {
 
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    const apiMsg = (data && data.error && data.error.message) ? data.error.message : `HTTP ${resp.status}`;
-    if (resp.status === 429) throw new Error('Gemini API 配額已達上限或請求過快，請稍後再試');
-    if (resp.status === 400 || resp.status === 403) throw new Error(`API Key 或模型設定無效（${apiMsg}）`);
-    throw new Error(apiMsg);
+    const apiMsg = (data && data.error && data.error.message) ? data.error.message : (resp.statusText || '未知錯誤');
+    if (resp.status === 429) {
+      const err = new Error(`HTTP 429 請求過快或配額受限（${apiMsg}）`);
+      err.status = 429;
+      err.code = 'RATE_LIMIT';
+      throw err;
+    }
+    if (resp.status === 400 || resp.status === 403) {
+      const err = new Error(`HTTP ${resp.status} API Key 或模型設定無效（${apiMsg}）`);
+      err.status = resp.status;
+      err.code = 'AUTH_OR_MODEL';
+      throw err;
+    }
+    const err = new Error(`HTTP ${resp.status}（${apiMsg}）`);
+    err.status = resp.status;
+    err.code = 'HTTP_ERROR';
+    throw err;
   }
 
   return extractJsonFromGeminiResponse(data);
@@ -1891,13 +2064,17 @@ async function callGeminiApi(parts, { temperature = 0.2 } = {}) {
 function extractJsonFromGeminiResponse(data) {
   const candidates = data && data.candidates;
   if (!Array.isArray(candidates) || candidates.length === 0) {
-    throw new Error('Gemini 未回傳任何候選結果');
+    const err = new Error('Gemini 未回傳任何候選結果');
+    err.code = 'EMPTY_RESPONSE';
+    throw err;
   }
 
   const parts = (candidates[0].content && candidates[0].content.parts) || [];
   const rawText = parts.map((p) => p.text || '').join('\n').trim();
   if (!rawText) {
-    throw new Error('Gemini 回傳內容為空');
+    const err = new Error('Gemini 回傳內容為空');
+    err.code = 'EMPTY_RESPONSE';
+    throw err;
   }
 
   const cleaned = rawText
@@ -1907,13 +2084,23 @@ function extractJsonFromGeminiResponse(data) {
 
   try {
     return JSON.parse(cleaned);
-  } catch (_) {
+  } catch (firstErr) {
     // 嘗試從文字中擷取最外層 JSON 陣列或物件
     const match = cleaned.match(/(\[[\s\S]*\]|\{[\s\S]*\})/);
     if (match) {
-      return JSON.parse(match[1]);
+      try {
+        return JSON.parse(match[1]);
+      } catch (secondErr) {
+        const reasonNote = candidates[0].finishReason === 'MAX_TOKENS' ? '（輸出達上限被截斷）' : '';
+        const err = new Error(`JSON 解析失敗${reasonNote}（${secondErr.message}）`);
+        err.code = 'JSON_PARSE_ERROR';
+        throw err;
+      }
     }
-    throw new Error('AI 回傳格式非有效 JSON，請重試一次');
+    const reasonNote = candidates[0].finishReason === 'MAX_TOKENS' ? '（輸出達上限被截斷）' : '';
+    const err = new Error(`JSON 解析失敗${reasonNote}（${firstErr.message}）`);
+    err.code = 'JSON_PARSE_ERROR';
+    throw err;
   }
 }
 

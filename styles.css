@@ -815,6 +815,13 @@ code {
   color: var(--accent);
 }
 
+.ai-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .progress-box {
   padding-top: 6px;
 }
@@ -822,9 +829,16 @@ code {
 .progress-meta {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
   font-size: 0.82rem;
   color: var(--text-secondary);
   margin-bottom: 6px;
+}
+
+#ai-progress-pct {
+  flex-shrink: 0;
+  font-weight: 700;
 }
 
 .progress-track {

@@ -2101,50 +2101,196 @@ function buildBookmarkletCode() {
         return String(s || '').replace(/\s+/g, ' ').trim();
       };
 
+      var isValidTitle = function (s) {
+        var title = clean(s);
+        if (!title || title.length < 2 || title.length > 140) return false;
+        if (/^(全部|下載|閱讀|試閱|購物車|搜尋|登入|登出|我的書櫃|下一頁|上一頁|確定|取消|電子書|立即閱讀|開始閱讀|線上閱讀|加入書單|收藏|更多|詳情|查看詳情|載入中|loading|博客來|books\.com\.tw|封面|書封|商品圖|商品圖片|無封面|無圖片|圖片|logo|icon|banner|廣告)$/i.test(title)) return false;
+        if (/^[(（\[]?\s*(此?商品)?已?(下架|絕版|停售|停止販售|停止銷售|無法購買|暫無商品)\s*[)）\]]?$/i.test(title)) return false;
+        if (/^(NT\$|NTD|\$|￥|¥)?\s*\d+([.,]\d+)?\s*(元|折|%|頁|本)?$/i.test(title)) return false;
+        return true;
+      };
+
       var items = [];
       var seen = {};
+      var detectedCount = 0;
+      var filteredCount = 0;
+
       var pushItem = function (t, a) {
         var title = clean(t);
-        var author = clean(a);
-        if (!title || title.length < 2 || title.length > 140) return;
-        if (/^(全部|下載|閱讀|試閱|購物車|搜尋|登入|我的書櫃|下一頁|上一頁|確定|取消)$/.test(title)) return;
+        var author = clean(a).replace(/^作者[：:]\s*/, '');
+        if (!isValidTitle(title)) {
+          filteredCount++;
+          return;
+        }
         var key = title.toLowerCase();
-        if (seen[key]) return;
+        if (seen[key]) {
+          filteredCount++;
+          return;
+        }
         seen[key] = true;
         items.push({ title: title, author: author });
       };
 
-      var tryCardSelectors = function (cardSel, titleSel, authorSel) {
-        var cards = document.querySelectorAll(cardSel);
+      var dedupeCards = function (raw) {
+        var noWrappers = [];
+        for (var i = 0; i < raw.length; i++) {
+          var childCount = 0;
+          for (var j = 0; j < raw.length; j++) {
+            if (i !== j && raw[i].contains(raw[j])) childCount++;
+          }
+          if (childCount < 2) noWrappers.push(raw[i]);
+        }
+        var out = [];
+        for (var k = 0; k < noWrappers.length; k++) {
+          var isDescendant = false;
+          for (var m = 0; m < noWrappers.length; m++) {
+            if (k !== m && noWrappers[m].contains(noWrappers[k])) {
+              isDescendant = true;
+              break;
+            }
+          }
+          if (!isDescendant) out.push(noWrappers[k]);
+        }
+        return out;
+      };
+
+      var collectCards = function (cardSel) {
+        return dedupeCards(Array.prototype.slice.call(document.querySelectorAll(cardSel)));
+      };
+
+      var pickValidFromNodes = function (nodes, authorEl, readAttrOnly) {
+        for (var i = 0; i < nodes.length; i++) {
+          var node = nodes[i];
+          if (authorEl && (node === authorEl || authorEl.contains(node))) continue;
+          if (readAttrOnly) {
+            var altVal = clean(node.getAttribute('alt'));
+            if (isValidTitle(altVal)) return altVal;
+          } else {
+            var textVal = clean(node.textContent);
+            if (isValidTitle(textVal)) return textVal;
+            var titleAttr = clean(node.getAttribute('title'));
+            if (isValidTitle(titleAttr)) return titleAttr;
+          }
+        }
+        return '';
+      };
+
+      var extractBooksComTitle = function (card, authorEl) {
+        var found = pickValidFromNodes(
+          card.querySelectorAll('h4 a, h3 a, .title a, .book_title a, .book-title a, .book_name a, .book-name a, [class*="title"] a, [class*="name"] a, a[title]'),
+          authorEl,
+          false
+        );
+        if (found) return found;
+
+        found = pickValidFromNodes(
+          card.querySelectorAll('h4, h3, h5, .title, .book_title, .book-title, .book_name, .book-name, [class*="title"], [class*="name"]'),
+          authorEl,
+          false
+        );
+        if (found) return found;
+
+        found = pickValidFromNodes(
+          card.querySelectorAll('img[alt], [alt]'),
+          authorEl,
+          true
+        );
+        if (found) return found;
+
+        var leafBlocks = card.querySelectorAll('p, span, div, li');
+        for (var i = 0; i < leafBlocks.length; i++) {
+          var b = leafBlocks[i];
+          if (authorEl && (b === authorEl || authorEl.contains(b))) continue;
+          if (b.closest && b.closest('button, nav, header, footer')) continue;
+          if (b.querySelector('p, div, li, table, ul, ol, button, input, select, a')) continue;
+          var txt = clean(b.textContent);
+          if (/^(作者|出版社|出版日期|購買日期|到期日|狀態|分類)[：:]/i.test(txt)) continue;
+          if (isValidTitle(txt)) return txt;
+        }
+
+        var selfAttr = clean(card.getAttribute('alt') || card.getAttribute('title') || card.getAttribute('data-title'));
+        if (isValidTitle(selfAttr)) return selfAttr;
+        return '';
+      };
+
+      var scanCards = function (cards, titleSel, authorSel, useBooksFallback) {
         for (var i = 0; i < cards.length; i++) {
           var card = cards[i];
-          var tEl = card.querySelector(titleSel);
+          detectedCount++;
           var aEl = authorSel ? card.querySelector(authorSel) : null;
-          if (tEl) pushItem(tEl.textContent || tEl.getAttribute('title'), aEl ? aEl.textContent : '');
+          var titleText = '';
+          if (useBooksFallback) {
+            titleText = extractBooksComTitle(card, aEl);
+          } else {
+            var tEl = card.querySelector(titleSel);
+            if (tEl) titleText = tEl.textContent || tEl.getAttribute('title');
+          }
+          pushItem(titleText, aEl ? aEl.textContent : '');
         }
       };
 
+      var tryCardSelectors = function (cardSel, titleSel, authorSel, useBooksFallback) {
+        scanCards(collectCards(cardSel), titleSel, authorSel, useBooksFallback);
+      };
+
       if (platform === '博客來') {
-        tryCardSelectors('.book_item, .item, .table-td, li.item, [class*="book"]', 'h4 a, .title a, .book_title, [class*="title"]', '.author, [class*="author"]');
+        tryCardSelectors(
+          '.book_item, .book-item, .book_card, .book-card, .ebook_item, .ebook-item, .shelf_item, .shelf-item, .table-td, li.item, .item, [class*="book_item"], [class*="book-item"], [class*="bookItem"], [class*="BookItem"], [class*="book_card"], [class*="book-card"], [class*="bookCard"], [class*="BookCard"]',
+          '',
+          '.author, [class*="author"]',
+          true
+        );
+        if (items.length === 0) {
+          var broad = document.querySelectorAll('[class*="book"]');
+          var filteredBroad = [];
+          for (var b = 0; b < broad.length; b++) {
+            var elNode = broad[b];
+            var tag = elNode.tagName;
+            if (/^(IMG|A|SPAN|P|H[1-6])$/.test(tag)) continue;
+            var cls = String(elNode.className || '');
+            if (/\b(list|wrap|container|shelf|grid|header|footer|nav|menu|cover|img|thumb|title|name|author|price|btn|button|status|badge|tag|info|desc|meta)\b/i.test(cls)) continue;
+            filteredBroad.push(elNode);
+          }
+          filteredBroad = dedupeCards(filteredBroad);
+          if (filteredBroad.length > 0) {
+            detectedCount = 0;
+            filteredCount = 0;
+            scanCards(filteredBroad, '', '.author, [class*="author"]', true);
+          }
+        }
       } else if (platform === 'Kobo') {
-        tryCardSelectors('.library-book, .book-item, [data-testid*="book"], .item-wrapper', '.title, h2, h3, [data-testid*="title"]', '.author, .contributor-name, [data-testid*="author"]');
+        tryCardSelectors('.library-book, .book-item, [data-testid*="book"], .item-wrapper', '.title, h2, h3, [data-testid*="title"]', '.author, .contributor-name, [data-testid*="author"]', false);
       } else if (platform === 'Pubu') {
-        tryCardSelectors('.book-box, .book-item, .product-item, .library-item', '.book-title, .title, h3, h4, a[title]', '.author, .book-author');
+        tryCardSelectors('.book-box, .book-item, .product-item, .library-item', '.book-title, .title, h3, h4, a[title]', '.author, .book-author', false);
       } else if (platform === 'Readmoo') {
-        tryCardSelectors('.library-item, .book-item, .moo-book, [class*="BookItem"], .item', '.title, .book-title, [class*="title"], h3, h4', '.author, [class*="author"]');
+        tryCardSelectors('.library-item, .book-item, .moo-book, [class*="BookItem"], .item', '.title, .book-title, [class*="title"], h3, h4', '.author, [class*="author"]', false);
       } else if (platform === 'Hami書城') {
-        tryCardSelectors('.book_list li, .book-item, .mybook_list li, .item', '.book_name, .title, h3, h4, a[title]', '.author, .book_author');
+        tryCardSelectors('.book_list li, .book-item, .mybook_list li, .item', '.book_name, .title, h3, h4, a[title]', '.author, .book_author', false);
       }
 
       if (items.length === 0) {
-        var nodes = document.querySelectorAll('[class*="book"] [class*="title"], [class*="Book"] [class*="Title"], h3 a, h4 a, .book-title, .book_title');
-        for (var j = 0; j < nodes.length; j++) {
-          pushItem(nodes[j].textContent || nodes[j].getAttribute('title'), '');
+        var nodeSel = platform === '博客來'
+          ? '[class*="book"] [class*="title"], [class*="Book"] [class*="Title"], h3 a, h4 a, .book-title, .book_title, [class*="book"] h3, [class*="book"] h4, [class*="book"] img[alt], .table-td img[alt], .item img[alt]'
+          : '[class*="book"] [class*="title"], [class*="Book"] [class*="Title"], h3 a, h4 a, .book-title, .book_title';
+        var nodes = document.querySelectorAll(nodeSel);
+        if (nodes.length > 0) {
+          detectedCount = 0;
+          filteredCount = 0;
+          for (var j = 0; j < nodes.length; j++) {
+            detectedCount++;
+            var nd = nodes[j];
+            var rawTitle = nd.tagName === 'IMG'
+              ? nd.getAttribute('alt')
+              : (clean(nd.textContent) || nd.getAttribute('title') || nd.getAttribute('alt'));
+            pushItem(rawTitle, '');
+          }
         }
       }
 
+      var statsText = '共偵測到 ' + detectedCount + ' 個項目（已過濾 ' + filteredCount + ' 個無效項目）';
+
       if (items.length === 0) {
-        alert('在此頁面未偵測到書籍清單。\n建議確認已登入「我的書櫃」頁面並往下捲動載入書籍，或改用「截圖／貼文字匯入」。');
+        alert('在此頁面未偵測到有效書籍清單，' + statsText + '。\n建議確認已登入「我的書櫃」頁面並往下捲動載入書籍，或改用「截圖／貼文字匯入」。');
         return;
       }
 
@@ -2162,7 +2308,7 @@ function buildBookmarkletCode() {
         box.style.cssText = 'position:fixed;inset:12px 12px auto 12px;z-index:2147483647;background:#fffdf9;color:#2b2118;border:2px solid #8c4f2b;border-radius:14px;padding:14px;box-shadow:0 12px 32px rgba(0,0,0,0.3);font-family:sans-serif;';
         var p = document.createElement('div');
         p.style.cssText = 'font-weight:700;margin-bottom:8px;font-size:14px;';
-        p.textContent = '已抓到 ' + items.length + ' 本書（' + (platform || '自動偵測') + '），請全選複製並貼回電子書櫃 App：';
+        p.textContent = '已抓到 ' + items.length + ' 本書（' + (platform || '自動偵測') + '），' + statsText + '。請全選複製並貼回電子書櫃 App：';
         var ta = document.createElement('textarea');
         ta.value = txt;
         ta.style.cssText = 'width:100%;height:140px;font-size:12px;padding:8px;box-sizing:border-box;border:1px solid #ccc;border-radius:8px;';
@@ -2177,9 +2323,11 @@ function buildBookmarkletCode() {
         ta.select();
       };
 
+      var successAlert = '已抓到 ' + items.length + ' 本書（' + (platform || '自動偵測') + '），' + statsText + '。\n已複製到剪貼簿，請切回書櫃 App 貼上！';
+
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(output).then(function () {
-          alert('已抓到 ' + items.length + ' 本書（' + (platform || '自動偵測') + '），已複製到剪貼簿，請切回書櫃 App 貼上！');
+          alert(successAlert);
         }).catch(function () {
           showFallbackBox(output);
         });
@@ -2194,7 +2342,7 @@ function buildBookmarkletCode() {
         try { copied = document.execCommand('copy'); } catch (e) {}
         document.body.removeChild(ta);
         if (copied) {
-          alert('已抓到 ' + items.length + ' 本書（' + (platform || '自動偵測') + '），已複製到剪貼簿，請切回書櫃 App 貼上！');
+          alert(successAlert);
         } else {
           showFallbackBox(output);
         }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ebook-shelf-v5';
+const CACHE_NAME = 'ebook-shelf-v6';
 const STATIC_ASSETS = [
   './',
   './styles.css',

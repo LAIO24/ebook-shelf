@@ -52,7 +52,7 @@ const READ_STATUS_CYCLE = ['未讀', '閱讀中', '已讀完'];
 
 const MAX_SCREENSHOTS = 10;
 const SCREENSHOT_BATCH_SIZE = 4;
-const AI_CLASSIFY_BATCH_SIZE = 10;
+const AI_CLASSIFY_BATCH_SIZE = 25;
 const AI_CLASSIFY_COOLDOWN_SEC = 4;
 const AI_CLASSIFY_RETRY_429_SEC = 15;
 const AI_CLASSIFY_MAX_429_RETRIES = 2;
@@ -2019,10 +2019,18 @@ function ensureGeminiKeyReady() {
   return true;
 }
 
-async function callGeminiApi(parts, { temperature = 0.2 } = {}) {
+async function callGeminiApi(parts, { temperature = 0.2, maxOutputTokens } = {}) {
   const apiKey = state.config.geminiKey;
   const model = state.config.geminiModel || DEFAULT_GEMINI_MODEL;
   if (!apiKey) throw new Error('尚未設定 Gemini API Key');
+
+  const generationConfig = {
+    temperature,
+    responseMimeType: 'application/json'
+  };
+  if (maxOutputTokens) {
+    generationConfig.maxOutputTokens = maxOutputTokens;
+  }
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const resp = await fetch(endpoint, {
@@ -2030,10 +2038,7 @@ async function callGeminiApi(parts, { temperature = 0.2 } = {}) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       contents: [{ role: 'user', parts }],
-      generationConfig: {
-        temperature,
-        responseMimeType: 'application/json'
-      }
+      generationConfig
     })
   });
 
@@ -2162,30 +2167,46 @@ async function parseRawTextWithGemini(rawText, platformHint) {
 }
 
 async function classifyBookBatchWithGemini(booksChunk) {
-  const inputPayload = booksChunk.map((b) => ({
-    bookId: b.bookId,
-    title: b.title,
-    author: b.author || '',
-    platforms: b.platforms || ''
-  }));
+  const inputPayload = booksChunk.map((b, idx) => {
+    const row = { i: idx, t: b.title };
+    if (b.author) row.a = b.author;
+    return row;
+  });
 
   const prompt = [
     '你是一位資深台灣繁體中文書店編輯與知識圖書分類師。',
-    '請為以下書籍清單進行繁體中文分類與核心簡介補齊，回傳純 JSON 陣列（長度與輸入一致，保留原 bookId）。',
-    '每個物件必須包含以下欄位：',
-    '- bookId: 必須與輸入完全相同',
-    '- author: 若輸入缺少作者且你能確定該書作者請補齊（台灣常見譯名），否則保留原值或空字串',
-    '- mainCategory: 主分類，建議使用常見清楚分類（例如：商業理財、投資理財、心理勵志、文學小說、科技與AI、人文社科、歷史傳記、生活風格、語言學習、漫畫圖文、自我成長）',
-    '- subCategory: 精準子分類（2～6字，例如：投資心法、時間管理、認知心理、推理懸疑、生成式AI）',
-    '- tags: 3～4 個繁體中文主題標籤，以半形逗號分隔（例如："台股,波段交易,風險控管"）',
-    '- summary: 約 45～55 字的繁體中文書籍核心簡介（客觀精煉，不超過 65 字）',
+    '請為以下書籍清單進行繁體中文分類與核心簡介補齊，僅回傳精簡純 JSON 陣列（長度與輸入一致，不要多餘文字）。',
+    '請使用以下精簡欄位鍵名以節省輸出長度：',
+    '- i: 對應輸入的整數編號（必須與輸入完全一致）',
+    '- a: 作者（僅當輸入缺少作者且能確定時補台灣常見譯名，否則給 ""）',
+    '- c: 主分類（如：商業理財、投資理財、心理勵志、文學小說、科技與AI、人文社科、歷史傳記、生活風格、語言學習、漫畫圖文、自我成長）',
+    '- sc: 子分類（2～6字，如：投資心法、時間管理、認知心理、推理懸疑、生成式AI）',
+    '- tg: 3～4 個繁體中文標籤，以半形逗號分隔（如："台股,波段交易,風險控管"）',
+    '- s: 約 40～55 字的繁體中文核心簡介（精煉客觀，不超過 60 字）',
     '',
-    '待分類書籍清單：',
+    '待分類清單：',
     JSON.stringify(inputPayload)
   ].join('\n');
 
-  const parsed = await callGeminiApi([{ text: prompt }], { temperature: 0.2 });
-  return Array.isArray(parsed) ? parsed : (Array.isArray(parsed.books) ? parsed.books : []);
+  const parsed = await callGeminiApi([{ text: prompt }], { temperature: 0.2, maxOutputTokens: 8192 });
+  const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.books) ? parsed.books : []);
+
+  return arr.map((item, idx) => {
+    if (!item || typeof item !== 'object') return null;
+    const rawIdx = item.i !== undefined ? Number(item.i) : NaN;
+    const matchedBook = Number.isInteger(rawIdx) && booksChunk[rawIdx]
+      ? booksChunk[rawIdx]
+      : (arr.length === booksChunk.length ? booksChunk[idx] : null);
+    const resolvedBookId = cleanStr(item.bookId || item.id) || (matchedBook ? matchedBook.bookId : '');
+    return {
+      bookId: resolvedBookId,
+      author: cleanStr(item.a !== undefined ? item.a : item.author),
+      mainCategory: cleanStr(item.c !== undefined ? item.c : item.mainCategory),
+      subCategory: cleanStr(item.sc !== undefined ? item.sc : item.subCategory),
+      tags: item.tg !== undefined ? item.tg : (item.tags || ''),
+      summary: cleanStr(item.s !== undefined ? item.s : item.summary)
+    };
+  }).filter(Boolean);
 }
 
 async function handleTestGemini() {

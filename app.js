@@ -16,8 +16,9 @@ const STORAGE_KEYS = {
   THEME: 'ebook_shelf_theme_v1'
 };
 
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
-const PRESET_MODELS = ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'];
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const PRESET_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+const DEPRECATED_GEMINI_MODELS = new Set(['gemini-2.5-flash', 'gemini-2.5-pro']);
 
 const PLATFORMS = ['博客來', 'Kobo', 'Pubu', 'Readmoo', 'Hami書城'];
 
@@ -170,6 +171,14 @@ function registerServiceWorker() {
 
 // ==================== 設定與主題管理 ====================
 
+function normalizeGeminiModel(model) {
+  const cleaned = cleanStr(model);
+  if (!cleaned || DEPRECATED_GEMINI_MODELS.has(cleaned)) {
+    return DEFAULT_GEMINI_MODEL;
+  }
+  return cleaned;
+}
+
 function loadConfigAndTheme() {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.CONFIG);
@@ -177,7 +186,11 @@ function loadConfigAndTheme() {
       const parsed = JSON.parse(raw);
       state.config.gasUrl = cleanStr(parsed.gasUrl);
       state.config.geminiKey = cleanStr(parsed.geminiKey);
-      state.config.geminiModel = cleanStr(parsed.geminiModel) || DEFAULT_GEMINI_MODEL;
+      const rawModel = cleanStr(parsed.geminiModel);
+      state.config.geminiModel = normalizeGeminiModel(rawModel);
+      if (rawModel && DEPRECATED_GEMINI_MODELS.has(rawModel)) {
+        localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(state.config));
+      }
     }
   } catch (_) {
     // 忽略毀損設定
@@ -2239,7 +2252,7 @@ async function handleImportConfigFile(e) {
 
     if (typeof cfg.gasUrl === 'string') state.config.gasUrl = cleanStr(cfg.gasUrl);
     if (typeof cfg.geminiKey === 'string') state.config.geminiKey = cleanStr(cfg.geminiKey);
-    if (typeof cfg.geminiModel === 'string') state.config.geminiModel = cleanStr(cfg.geminiModel) || DEFAULT_GEMINI_MODEL;
+    if (typeof cfg.geminiModel === 'string') state.config.geminiModel = normalizeGeminiModel(cfg.geminiModel);
     if (parsed.theme === 'dark' || parsed.theme === 'light') {
       applyTheme(parsed.theme);
     }

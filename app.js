@@ -57,6 +57,110 @@ const AI_CLASSIFY_COOLDOWN_SEC = 4;
 const AI_CLASSIFY_RETRY_429_SEC = 15;
 const AI_CLASSIFY_MAX_429_RETRIES = 2;
 
+// 固定 10 大主分類白名單（嚴禁 AI 自創新大類）
+const MAIN_CATEGORY_WHITELIST = [
+  { name: '商業理財', desc: '管理、行銷、職場、創業、投資、經濟' },
+  { name: '心理勵志', desc: '自我成長、情緒、溝通、習慣、人際關係' },
+  { name: '文學小說', desc: '輕小說、推理、科幻、散文、漫畫' },
+  { name: '歷史人文', desc: '哲學、社會科學、文化、政治、傳記' },
+  { name: '科學科技', desc: 'AI、程式設計、自然科學、數學' },
+  { name: '生活風格', desc: '健康醫療、飲食、旅遊、居家、運動、嗜好' },
+  { name: '語言學習', desc: '外語、考試用書、寫作技巧' },
+  { name: '藝術設計', desc: '設計、攝影、音樂、建築、影視' },
+  { name: '親子教育', desc: '教養、兒童讀物、學習方法' },
+  { name: '其他', desc: '無法歸入上述九大類之書籍' }
+];
+
+const MAIN_CATEGORY_NAMES = MAIN_CATEGORY_WHITELIST.map((c) => c.name);
+
+// 常見漂移或舊分類名稱映射回固定 10 大主分類
+const MAIN_CATEGORY_ALIAS_MAP = {
+  '投資理財': '商業理財',
+  '財經投資': '商業理財',
+  '商業管理': '商業理財',
+  '職場管理': '商業理財',
+  '自我成長': '心理勵志',
+  '個人成長': '心理勵志',
+  '心理學': '心理勵志',
+  '科技與AI': '科學科技',
+  '科技AI': '科學科技',
+  '電腦資訊': '科學科技',
+  '科普科學': '科學科技',
+  '人文社科': '歷史人文',
+  '歷史傳記': '歷史人文',
+  '社會科學': '歷史人文',
+  '哲學思辨': '歷史人文',
+  '漫畫圖文': '文學小說',
+  '漫畫輕小說': '文學小說',
+  '小說文學': '文學小說',
+  '健康生活': '生活風格',
+  '健康醫療': '生活風格',
+  '飲食旅遊': '生活風格',
+  '設計藝術': '藝術設計',
+  '教育親子': '親子教育',
+  '教養育兒': '親子教育',
+  '學習方法': '親子教育',
+  '其他綜合': '其他',
+  '綜合': '其他'
+};
+
+const IGNORED_SUBCATEGORIES = new Set(['一般', '綜合', '綜合書目', '未分類', '其他']);
+
+function normalizeMainCategory(raw) {
+  const s = cleanStr(raw);
+  if (!s) return '其他';
+  if (MAIN_CATEGORY_NAMES.includes(s)) return s;
+  if (MAIN_CATEGORY_ALIAS_MAP[s]) return MAIN_CATEGORY_ALIAS_MAP[s];
+  return '其他';
+}
+
+function sanitizeSubCategory(rawSub, mainCat) {
+  const s = cleanStr(rawSub);
+  if (!s) return '';
+  // 禁止將任何固定主分類名稱拿來當成（自己或別的）主分類底下的子分類
+  if (MAIN_CATEGORY_NAMES.includes(s)) return '';
+  if (mainCat && s === mainCat) return '';
+  return s;
+}
+
+function collectExistingSubCategories(books, extraProposals = []) {
+  const byMain = {};
+  MAIN_CATEGORY_NAMES.forEach((name) => { byMain[name] = []; });
+  const seenByMain = {};
+  MAIN_CATEGORY_NAMES.forEach((name) => { seenByMain[name] = new Set(); });
+  const allUniqueSet = new Set();
+
+  const register = (rawMain, rawSub) => {
+    const main = cleanStr(rawMain);
+    if (!main) return;
+    const normalizedMain = MAIN_CATEGORY_NAMES.includes(main)
+      ? main
+      : (MAIN_CATEGORY_ALIAS_MAP[main] || '');
+    if (!normalizedMain) return;
+
+    const sub = sanitizeSubCategory(rawSub, normalizedMain);
+    if (!sub || IGNORED_SUBCATEGORIES.has(sub)) return;
+
+    if (!seenByMain[normalizedMain].has(sub)) {
+      seenByMain[normalizedMain].add(sub);
+      byMain[normalizedMain].push(sub);
+    }
+    allUniqueSet.add(sub);
+  };
+
+  (Array.isArray(books) ? books : []).forEach((b) => {
+    if (b) register(b.mainCategory, b.subCategory);
+  });
+  (Array.isArray(extraProposals) ? extraProposals : []).forEach((p) => {
+    if (p) register(p.mainCategory, p.subCategory);
+  });
+
+  return {
+    byMain,
+    allUnique: Array.from(allUniqueSet)
+  };
+}
+
 // ==================== 應用狀態 ====================
 
 const state = {
@@ -95,6 +199,7 @@ const state = {
 
   // AI 批次分類暫存
   aiProposals: [],     // [{ selected, bookId, title, originalAuthor, author, mainCategory, subCategory, tags, summary }]
+  aiMergeProposals: [], // [{ selected, key, origMain, origSub, targetMain, targetSub, affectedBookIds, affectedCount }]
   aiClassifyRunning: false,
   aiClassifyStopRequested: false,
   aiClassifySleepCancel: null,
@@ -135,7 +240,7 @@ function cacheDomElements() {
     'platform-filter-bar', 'status-filter-bar', 'book-list', 'library-empty',
     'library-empty-title', 'library-empty-desc', 'btn-empty-go-import',
     'ai-classify-banner', 'active-model-badge', 'ai-unclassified-desc', 'ai-pending-count',
-    'btn-run-ai-classify', 'btn-stop-ai-classify', 'ai-classify-progress', 'ai-progress-text', 'ai-progress-pct', 'ai-progress-fill', 'ai-progress-error',
+    'btn-run-ai-classify', 'btn-run-ai-merge-cats', 'btn-stop-ai-classify', 'ai-classify-progress', 'ai-progress-text', 'ai-progress-pct', 'ai-progress-fill', 'ai-progress-error',
     'btn-expand-all-cats', 'btn-collapse-all-cats', 'category-accordion', 'categories-empty',
     'import-panel-screenshot', 'import-panel-text', 'import-panel-bookmarklet',
     'screenshot-platform-select', 'screenshot-dropzone', 'screenshot-input', 'screenshot-thumbs',
@@ -159,6 +264,9 @@ function cacheDomElements() {
     'ai-preview-modal', 'ai-preview-subtitle', 'btn-close-ai-modal',
     'btn-ai-select-all', 'btn-ai-select-none', 'ai-preview-list', 'ai-preview-count',
     'btn-cancel-ai-modal', 'btn-confirm-ai-update',
+    'ai-merge-modal', 'ai-merge-subtitle', 'btn-close-ai-merge-modal',
+    'btn-ai-merge-select-all', 'btn-ai-merge-select-none', 'ai-merge-list', 'ai-merge-count',
+    'btn-cancel-ai-merge-modal', 'btn-confirm-ai-merge',
     'toast-container'
   ];
 
@@ -384,6 +492,7 @@ function bindEvents() {
 
   // 分頁二：分類書架操作
   el['btn-run-ai-classify'].addEventListener('click', handleRunAiBatchClassify);
+  el['btn-run-ai-merge-cats'].addEventListener('click', handleRunAiMergeCategories);
   el['btn-stop-ai-classify'].addEventListener('click', handleStopAiBatchClassify);
   el['btn-expand-all-cats'].addEventListener('click', () => toggleAllCategories(true));
   el['btn-collapse-all-cats'].addEventListener('click', () => toggleAllCategories(false));
@@ -617,11 +726,24 @@ function bindEvents() {
   el['ai-preview-list'].addEventListener('change', handleAiProposalFieldChange);
   el['btn-confirm-ai-update'].addEventListener('click', handleConfirmAiBatchUpdate);
 
+  // AI 整理並合併重複分類預覽視窗
+  el['btn-close-ai-merge-modal'].addEventListener('click', closeAiMergeModal);
+  el['btn-cancel-ai-merge-modal'].addEventListener('click', closeAiMergeModal);
+  el['ai-merge-modal'].addEventListener('click', (e) => {
+    if (e.target === el['ai-merge-modal']) closeAiMergeModal();
+  });
+  el['btn-ai-merge-select-all'].addEventListener('click', () => setAiMergeSelected(true));
+  el['btn-ai-merge-select-none'].addEventListener('click', () => setAiMergeSelected(false));
+  el['ai-merge-list'].addEventListener('input', handleAiMergeFieldChange);
+  el['ai-merge-list'].addEventListener('change', handleAiMergeFieldChange);
+  el['btn-confirm-ai-merge'].addEventListener('click', handleConfirmAiMergeCategories);
+
   // Esc 關閉視窗
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (!el['book-modal'].classList.contains('hidden')) closeBookModal();
     if (!el['ai-preview-modal'].classList.contains('hidden')) closeAiPreviewModal();
+    if (!el['ai-merge-modal'].classList.contains('hidden')) closeAiMergeModal();
   });
 }
 
@@ -1383,12 +1505,17 @@ async function handleRunAiBatchClassify() {
         const byId = mapById.get(book.bookId);
         const ai = byId || (aiItems.length === chunk.length ? aiItems[idx] : null) || {};
         const resolvedAuthor = cleanStr(ai.author);
+        const mainCategory = normalizeMainCategory(ai.mainCategory || book.mainCategory);
+        const subCategory =
+          sanitizeSubCategory(ai.subCategory, mainCategory) ||
+          sanitizeSubCategory(book.subCategory, mainCategory) ||
+          '綜合';
         return {
           bookId: book.bookId,
           author: book.author || resolvedAuthor,
           overwriteAuthor: Boolean(!cleanStr(book.author) && resolvedAuthor),
-          mainCategory: cleanStr(ai.mainCategory) || book.mainCategory || '其他綜合',
-          subCategory: cleanStr(ai.subCategory) || book.subCategory || '綜合書目',
+          mainCategory,
+          subCategory,
           tags: normalizeTags(ai.tags || book.tags),
           summary: cleanStr(ai.summary) || book.summary
         };
@@ -1457,7 +1584,13 @@ function renderAiPreviewList() {
   const checkedCount = list.filter((p) => p.selected).length;
   el['ai-preview-count'].textContent = `已勾選 ${checkedCount} / ${list.length} 本待寫入`;
 
-  el['ai-preview-list'].innerHTML = list.map((item, idx) => `
+  el['ai-preview-list'].innerHTML = list.map((item, idx) => {
+    const normalizedMain = normalizeMainCategory(item.mainCategory);
+    const mainOptions = MAIN_CATEGORY_NAMES.map((cat) =>
+      `<option value="${escapeHtml(cat)}" ${normalizedMain === cat ? 'selected' : ''}>${escapeHtml(cat)}</option>`
+    ).join('');
+
+    return `
     <div class="ai-preview-card" data-ai-idx="${idx}">
       <input type="checkbox" class="preview-check" data-ai-field="selected" ${item.selected ? 'checked' : ''} />
       <div class="ai-preview-body">
@@ -1465,13 +1598,14 @@ function renderAiPreviewList() {
         <div class="ai-preview-grid">
           <input type="text" class="input" data-ai-field="author" value="${escapeHtml(item.author)}" placeholder="作者" />
           <input type="text" class="input" data-ai-field="tags" value="${escapeHtml(item.tags)}" placeholder="標籤（逗號分隔）" />
-          <input type="text" class="input" data-ai-field="mainCategory" value="${escapeHtml(item.mainCategory)}" placeholder="主分類" />
-          <input type="text" class="input" data-ai-field="subCategory" value="${escapeHtml(item.subCategory)}" placeholder="子分類" />
+          <select class="select" data-ai-field="mainCategory" aria-label="主分類">${mainOptions}</select>
+          <input type="text" class="input" data-ai-field="subCategory" value="${escapeHtml(item.subCategory)}" placeholder="子分類（2～4字）" />
         </div>
         <textarea class="textarea" rows="2" data-ai-field="summary" placeholder="50 字簡介">${escapeHtml(item.summary)}</textarea>
       </div>
     </div>
-  `).join('');
+  `;
+  }).join('');
 }
 
 function setAiProposalsSelected(checked) {
@@ -1537,6 +1671,288 @@ async function handleConfirmAiBatchUpdate() {
     showToast(`寫入試算表失敗：${err.message}`, 'error');
   } finally {
     setButtonBusy(el['btn-confirm-ai-update'], false, '確認寫入試算表');
+  }
+}
+
+// ==================== AI 整理並合併重複分類（單次請求省額度） ====================
+
+function normalizeCategoryComboKey(rawKey) {
+  return cleanStr(rawKey)
+    .replace(/\s*[>›＞]\s*/g, ' > ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function collectCategoryCombos(books) {
+  const map = new Map();
+  (Array.isArray(books) ? books : []).forEach((book) => {
+    if (!book || !book.bookId) return;
+    const origMain = cleanStr(book.mainCategory);
+    if (!origMain) return;
+    const origSub = cleanStr(book.subCategory);
+    const key = `${origMain} > ${origSub || '（無子分類）'}`;
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        origMain,
+        origSub,
+        affectedBookIds: []
+      });
+    }
+    map.get(key).affectedBookIds.push(book.bookId);
+  });
+  return Array.from(map.values());
+}
+
+function buildMergeCategoriesPrompt(comboKeys) {
+  const whitelistLines = MAIN_CATEGORY_WHITELIST.map((c) =>
+    `- ${c.name}${c.desc ? `（含${c.desc}）` : ''}`
+  );
+
+  return [
+    '你是一位資深台灣繁體中文圖書分類總編輯。',
+    '以下是某個人電子書櫃目前所有不重複的「主分類 > 子分類」組合清單（不含任何書名明細）。',
+    '請協助檢查並將同義、錯位、或重複的大類與子分類合併統一，回傳一份純 JSON 映射物件。',
+    '',
+    '【嚴格主分類白名單（禁止自創新大類）】',
+    '映射後的「新主分類」**只能**從以下 10 個固定主分類中擇一，必須一字不差：',
+    ...whitelistLines,
+    '',
+    '【合併規則】',
+    '1. 輸出格式為純 JSON 物件，鍵為輸入的原字串「原主分類 > 原子分類」，值為「新主分類 > 新子分類」。',
+    '2. 範例：{"商業理財 > 自我成長":"心理勵志 > 習慣養成","自我成長 > 時間管理":"心理勵志 > 時間管理"}',
+    '3. 新主分類只能使用上述 10 個固定名稱之一；若原組合完全合規且不需合併，可以省略不輸出（或保留原值）。',
+    '4. 同義子分類請統一成最自然精煉的名稱（2～4 個字），並嚴禁將這 10 個主分類名稱（或其中任何一個）拿來當成別的主分類底下的子分類。',
+    '5. 不要輸出任何解釋文字或 Markdown 標記，只回傳 JSON 物件。',
+    '',
+    '【待整理的不重複分類組合清單】',
+    JSON.stringify(comboKeys)
+  ].join('\n');
+}
+
+function parseMergeCategoryMapping(rawResp, comboRecords) {
+  const mappingObj = (rawResp && typeof rawResp === 'object' && !Array.isArray(rawResp))
+    ? ((rawResp.mapping && typeof rawResp.mapping === 'object' && !Array.isArray(rawResp.mapping)) ? rawResp.mapping : rawResp)
+    : {};
+
+  // 建立正規化 key 對照表，容忍 AI 回傳 > 或 › 與空白差異
+  const normalizedMap = new Map();
+  Object.entries(mappingObj).forEach(([k, v]) => {
+    if (typeof v !== 'string') return;
+    normalizedMap.set(normalizeCategoryComboKey(k), cleanStr(v));
+  });
+
+  const proposals = [];
+  comboRecords.forEach((rec) => {
+    const rawTarget = normalizedMap.get(normalizeCategoryComboKey(rec.key));
+    if (!rawTarget) return;
+
+    const parts = rawTarget.split(/\s*[>›＞]\s*/);
+    const parsedMain = cleanStr(parts[0]);
+    const parsedSub = cleanStr(parts.slice(1).join(' '));
+    if (!parsedMain) return;
+
+    const targetMain = normalizeMainCategory(parsedMain);
+    const cleanedSub = parsedSub === '（無子分類）' ? '' : parsedSub;
+    const targetSub = sanitizeSubCategory(cleanedSub, targetMain) ||
+      sanitizeSubCategory(rec.origSub, targetMain) ||
+      '綜合';
+
+    // 僅列出真正有變動的項目
+    if (targetMain === rec.origMain && targetSub === rec.origSub) return;
+
+    proposals.push({
+      selected: true,
+      key: rec.key,
+      origMain: rec.origMain,
+      origSub: rec.origSub,
+      targetMain,
+      targetSub,
+      affectedBookIds: rec.affectedBookIds.slice(),
+      affectedCount: rec.affectedBookIds.length
+    });
+  });
+
+  proposals.sort((a, b) => b.affectedCount - a.affectedCount);
+  return proposals;
+}
+
+async function handleRunAiMergeCategories() {
+  if (state.aiClassifyRunning) {
+    showToast('AI 自動分類接力進行中，請先暫停或等待完成', 'info');
+    return;
+  }
+
+  const comboRecords = collectCategoryCombos(state.books);
+  if (comboRecords.length === 0) {
+    showToast('目前書櫃尚無已分類資料可供整理', 'info');
+    return;
+  }
+
+  if (!ensureGeminiKeyReady()) return;
+
+  const progressBox = el['ai-classify-progress'];
+  const progressText = el['ai-progress-text'];
+  const progressPct = el['ai-progress-pct'];
+  const progressFill = el['ai-progress-fill'];
+  const progressError = el['ai-progress-error'];
+
+  progressBox.classList.remove('hidden');
+  setStatusLine(progressError, '', 'info');
+  progressText.textContent = `正在傳送 ${comboRecords.length} 組不重複分類給 Gemini 分析（僅 1 次請求）…`;
+  progressPct.textContent = '50%';
+  progressFill.style.width = '50%';
+  setButtonBusy(el['btn-run-ai-merge-cats'], true, 'AI 整理分析中…');
+
+  try {
+    const comboKeys = comboRecords.map((r) => r.key);
+    const prompt = buildMergeCategoriesPrompt(comboKeys);
+    const rawResp = await callGeminiApi([{ text: prompt }], { temperature: 0.1 });
+
+    progressText.textContent = '分析完成，正在比對變動項目…';
+    progressPct.textContent = '100%';
+    progressFill.style.width = '100%';
+
+    const proposals = parseMergeCategoryMapping(rawResp, comboRecords);
+    if (proposals.length === 0) {
+      showToast('目前所有分類皆已符合規範，無需合併！', 'success');
+      return;
+    }
+
+    state.aiMergeProposals = proposals;
+    openAiMergeModal();
+  } catch (err) {
+    showToast(`AI 分類整理失敗：${err.message}`, 'error');
+  } finally {
+    setButtonBusy(el['btn-run-ai-merge-cats'], false, '🧹 AI 整理並合併重複分類');
+    setTimeout(() => progressBox.classList.add('hidden'), 1200);
+  }
+}
+
+function openAiMergeModal() {
+  renderAiMergeList();
+  el['ai-merge-modal'].classList.remove('hidden');
+}
+
+function closeAiMergeModal() {
+  el['ai-merge-modal'].classList.add('hidden');
+}
+
+function updateAiMergeSummaryCounts() {
+  const list = state.aiMergeProposals;
+  const selected = list.filter((p) => p.selected);
+  const affectedBookIdSet = new Set();
+  selected.forEach((p) => {
+    p.affectedBookIds.forEach((id) => affectedBookIdSet.add(id));
+  });
+  el['ai-merge-subtitle'].textContent = `共偵測到 ${list.length} 項可合併或修正的分類組合，確認後一次批次寫入試算表。`;
+  el['ai-merge-count'].textContent = `已勾選 ${selected.length} / ${list.length} 項規則・影響 ${affectedBookIdSet.size} 本書`;
+}
+
+function renderAiMergeList() {
+  const list = state.aiMergeProposals;
+  el['ai-merge-list'].innerHTML = list.map((item, idx) => {
+    const targetMain = normalizeMainCategory(item.targetMain);
+    const mainOptions = MAIN_CATEGORY_NAMES.map((cat) =>
+      `<option value="${escapeHtml(cat)}" ${targetMain === cat ? 'selected' : ''}>${escapeHtml(cat)}</option>`
+    ).join('');
+    const origSubLabel = item.origSub || '（無子分類）';
+
+    return `
+      <div class="merge-preview-card" data-merge-idx="${idx}">
+        <input type="checkbox" class="preview-check" data-merge-field="selected" ${item.selected ? 'checked' : ''} />
+        <div class="merge-preview-body">
+          <div class="merge-row-from">
+            <span class="merge-origin-label">${escapeHtml(item.origMain)} › ${escapeHtml(origSubLabel)}</span>
+            <span class="merge-impact-badge">影響 ${item.affectedCount} 本</span>
+          </div>
+          <div class="merge-row-to">
+            <span class="merge-arrow" aria-hidden="true">→</span>
+            <select class="select" data-merge-field="targetMain" aria-label="目標主分類">${mainOptions}</select>
+            <input type="text" class="input" data-merge-field="targetSub" value="${escapeHtml(item.targetSub)}" placeholder="目標子分類（2～4字）" />
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  updateAiMergeSummaryCounts();
+}
+
+function setAiMergeSelected(checked) {
+  state.aiMergeProposals.forEach((p) => { p.selected = checked; });
+  renderAiMergeList();
+}
+
+function handleAiMergeFieldChange(e) {
+  const card = e.target.closest('[data-merge-idx]');
+  if (!card) return;
+  const idx = Number(card.dataset.mergeIdx);
+  const field = e.target.dataset.mergeField;
+  if (!field || !state.aiMergeProposals[idx]) return;
+
+  if (field === 'selected') {
+    state.aiMergeProposals[idx].selected = e.target.checked;
+    updateAiMergeSummaryCounts();
+  } else {
+    state.aiMergeProposals[idx][field] = e.target.value;
+  }
+}
+
+async function handleConfirmAiMergeCategories() {
+  const selected = state.aiMergeProposals.filter((p) => p.selected);
+  if (selected.length === 0) {
+    showToast('請至少勾選一項要套用的合併規則', 'error');
+    return;
+  }
+
+  const updatesById = new Map();
+  selected.forEach((rule) => {
+    const mainCategory = normalizeMainCategory(rule.targetMain);
+    const subCategory = sanitizeSubCategory(rule.targetSub, mainCategory) || '綜合';
+    rule.affectedBookIds.forEach((bookId) => {
+      const book = state.books.find((b) => b.bookId === bookId);
+      if (!book) return;
+      if (book.mainCategory === mainCategory && book.subCategory === subCategory) return;
+      // 僅傳送 mainCategory 與 subCategory，保留後端原有 author、tags、summary
+      updatesById.set(bookId, {
+        bookId,
+        mainCategory,
+        subCategory
+      });
+    });
+  });
+
+  const updates = Array.from(updatesById.values());
+  if (updates.length === 0) {
+    showToast('勾選的規則與目前分類相同，無需寫入', 'info');
+    closeAiMergeModal();
+    return;
+  }
+
+  setButtonBusy(el['btn-confirm-ai-merge'], true, '寫入試算表中…');
+  try {
+    const res = await gasPost({ action: 'batchUpdateCategories', updates });
+    const nowStr = res.syncedAt || formatNow();
+
+    updates.forEach((u) => {
+      const target = state.books.find((b) => b.bookId === u.bookId);
+      if (!target) return;
+      target.mainCategory = u.mainCategory;
+      target.subCategory = u.subCategory;
+      target.updatedAt = nowStr;
+    });
+
+    state.selectedSubCats = {};
+    state.syncedAt = nowStr;
+    persistCache();
+    renderAll();
+    closeAiMergeModal();
+    showToast(`已完成分類合併，共更新 ${res.updatedCount || updates.length} 本書籍！`, 'success');
+  } catch (err) {
+    showToast(`套用合併失敗：${err.message}`, 'error');
+  } finally {
+    setButtonBusy(el['btn-confirm-ai-merge'], false, '確認套用');
   }
 }
 
@@ -2166,28 +2582,55 @@ async function parseRawTextWithGemini(rawText, platformHint) {
     }));
 }
 
-async function classifyBookBatchWithGemini(booksChunk) {
+function buildClassifyPrompt(booksChunk, extraProposals = []) {
   const inputPayload = booksChunk.map((b, idx) => {
     const row = { i: idx, t: b.title };
     if (b.author) row.a = b.author;
     return row;
   });
 
-  const prompt = [
+  const whitelistLines = MAIN_CATEGORY_WHITELIST.map((c) =>
+    `- ${c.name}${c.desc ? `（含${c.desc}）` : ''}`
+  );
+
+  const existingSubs = collectExistingSubCategories(state.books, extraProposals);
+  const groupedSubLines = MAIN_CATEGORY_NAMES
+    .filter((name) => existingSubs.byMain[name].length > 0)
+    .map((name) => `- ${name}：${existingSubs.byMain[name].join('、')}`);
+
+  const subMemorySection = existingSubs.allUnique.length > 0
+    ? [
+        '【目前書櫃已存在的子分類清單（請優先沿用，避免同義詞分裂）】',
+        ...groupedSubLines,
+        `（全書櫃既有子分類總覽：${existingSubs.allUnique.join('、')}）`
+      ].join('\n')
+    : '【目前書櫃已存在的子分類清單】\n目前書櫃尚無既有子分類，請建立簡短 2～4 字的子分類。';
+
+  return [
     '你是一位資深台灣繁體中文書店編輯與知識圖書分類師。',
     '請為以下書籍清單進行繁體中文分類與核心簡介補齊，僅回傳精簡純 JSON 陣列（長度與輸入一致，不要多餘文字）。',
+    '',
+    '【嚴格主分類白名單（禁止自創新大類）】',
+    'c（主分類）**只能**從以下 10 個固定主分類中擇一，必須一字不差（不得增刪字詞、不得自創任何其他大類）：',
+    ...whitelistLines,
+    '',
+    subMemorySection,
+    '',
     '請使用以下精簡欄位鍵名以節省輸出長度：',
     '- i: 對應輸入的整數編號（必須與輸入完全一致）',
     '- a: 作者（僅當輸入缺少作者且能確定時補台灣常見譯名，否則給 ""）',
-    '- c: 主分類（如：商業理財、投資理財、心理勵志、文學小說、科技與AI、人文社科、歷史傳記、生活風格、語言學習、漫畫圖文、自我成長）',
-    '- sc: 子分類（2～6字，如：投資心法、時間管理、認知心理、推理懸疑、生成式AI）',
+    `- c: 主分類，只能填入以下其中一個值：${MAIN_CATEGORY_NAMES.join(' / ')}`,
+    '- sc: 子分類，請優先沿用上方「目前書櫃已存在的子分類清單」中合適的名稱；只有真的沒有合適的才建立簡短的新子分類（2～4 個字）。嚴禁把任何固定主分類名稱拿來當成（自己或別的）主分類底下的子分類（例如不可出現「商業理財 > 自我成長」或「商業理財 > 心理勵志」）。',
     '- tg: 3～4 個繁體中文標籤，以半形逗號分隔（如："台股,波段交易,風險控管"）',
     '- s: 約 40～55 字的繁體中文核心簡介（精煉客觀，不超過 60 字）',
     '',
     '待分類清單：',
     JSON.stringify(inputPayload)
   ].join('\n');
+}
 
+async function classifyBookBatchWithGemini(booksChunk) {
+  const prompt = buildClassifyPrompt(booksChunk);
   const parsed = await callGeminiApi([{ text: prompt }], { temperature: 0.2, maxOutputTokens: 8192 });
   const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.books) ? parsed.books : []);
 
@@ -2700,7 +3143,7 @@ function enterDemoMode() {
       title: '投資最重要的事：一本股神巴菲特讀了兩遍的書',
       author: '霍華德・馬克斯',
       platforms: 'Kobo',
-      mainCategory: '投資理財',
+      mainCategory: '商業理財',
       subCategory: '價值投資',
       tags: '風險控管,市場週期,逆向思考',
       summary: '橡樹資本創辦人深度剖析第二層思考、市場週期與風險控制的核心投資哲學。',
@@ -2730,7 +3173,7 @@ function enterDemoMode() {
       title: '晶片戰爭：矽時代的新賽局，解析地緣政治下全球最關鍵科技的創新、商業模式與台灣的未來',
       author: '克里斯・米勒',
       platforms: 'Hami書城',
-      mainCategory: '科技與AI',
+      mainCategory: '科學科技',
       subCategory: '半導體產業',
       tags: '台積電,地緣政治,供應鏈',
       summary: '回顧半導體七十年發展史，解析晶圓製造如何成為決定全球經濟與國防安全的核心。',

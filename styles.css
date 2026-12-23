@@ -1648,9 +1648,89 @@ code {
 }
 
 .ai-preview-grid .input,
+.ai-preview-grid .select,
 .ai-preview-body .textarea {
   padding: 6px 9px;
   font-size: 0.84rem;
+}
+
+/* AI Category Merge Preview List */
+.merge-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.merge-preview-card {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.merge-preview-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.merge-row-from {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.merge-origin-label {
+  word-break: break-word;
+}
+
+.merge-impact-badge {
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.merge-row-to {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr;
+  align-items: center;
+  gap: 6px;
+}
+
+.merge-arrow {
+  font-weight: 700;
+  color: var(--accent);
+  padding: 0 2px;
+}
+
+.merge-row-to .input,
+.merge-row-to .select {
+  padding: 6px 9px;
+  font-size: 0.84rem;
+}
+
+@media (max-width: 480px) {
+  .merge-row-to {
+    grid-template-columns: auto 1fr;
+  }
+
+  .merge-row-to .input {
+    grid-column: 2;
+  }
 }
 
 /* ==================== Toast ==================== */

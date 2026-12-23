@@ -178,6 +178,7 @@
           </div>
           <div class="ai-banner-actions">
             <button type="button" class="btn btn-primary" id="btn-run-ai-classify">✨ AI 自動分類與補齊簡介</button>
+            <button type="button" class="btn btn-secondary" id="btn-run-ai-merge-cats">🧹 AI 整理並合併重複分類</button>
             <button type="button" class="btn btn-danger-outline hidden" id="btn-stop-ai-classify">⏸ 暫停／停止</button>
           </div>
           <div class="progress-box hidden" id="ai-classify-progress">
@@ -524,14 +525,15 @@
             <input type="text" id="edit-main-cat" class="input" list="category-datalist" placeholder="例如：商業理財" />
             <datalist id="category-datalist">
               <option value="商業理財"></option>
-              <option value="投資理財"></option>
               <option value="心理勵志"></option>
               <option value="文學小說"></option>
-              <option value="科技與AI"></option>
-              <option value="人文社科"></option>
+              <option value="歷史人文"></option>
+              <option value="科學科技"></option>
               <option value="生活風格"></option>
               <option value="語言學習"></option>
-              <option value="漫畫圖文"></option>
+              <option value="藝術設計"></option>
+              <option value="親子教育"></option>
+              <option value="其他"></option>
             </datalist>
           </div>
           <div class="form-row">
@@ -615,6 +617,33 @@
         <div class="modal-footer-right">
           <button type="button" class="btn btn-ghost" id="btn-cancel-ai-modal">取消</button>
           <button type="button" class="btn btn-primary" id="btn-confirm-ai-update">確認寫入試算表</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- AI 整理並合併重複分類預覽視窗 Modal -->
+  <div class="modal-backdrop hidden" id="ai-merge-modal" role="dialog" aria-modal="true" aria-labelledby="ai-merge-title">
+    <div class="modal-dialog modal-dialog-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="ai-merge-title">🧹 AI 分類整理與合併預覽</h2>
+          <p class="muted-text" id="ai-merge-subtitle">僅列出有變動的分類組合，確認後一次批次寫入試算表。</p>
+        </div>
+        <button type="button" class="icon-btn" id="btn-close-ai-merge-modal" aria-label="關閉視窗">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="preview-select-actions">
+          <button type="button" class="btn btn-xs btn-ghost" id="btn-ai-merge-select-all">全選</button>
+          <button type="button" class="btn btn-xs btn-ghost" id="btn-ai-merge-select-none">全不選</button>
+        </div>
+        <div class="merge-preview-list" id="ai-merge-list"></div>
+      </div>
+      <div class="modal-footer">
+        <span class="muted-text" id="ai-merge-count">0 項規則・影響 0 本書</span>
+        <div class="modal-footer-right">
+          <button type="button" class="btn btn-ghost" id="btn-cancel-ai-merge-modal">取消</button>
+          <button type="button" class="btn btn-primary" id="btn-confirm-ai-merge">確認套用</button>
         </div>
       </div>
     </div>
